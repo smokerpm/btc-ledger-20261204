@@ -81,26 +81,35 @@ views = {}
 t0 = None
 
 
-def decide(line, step):
-    """The decision for one candle line. A line it cannot read (never sent by
-    the replay: not JSON, a price that is not a U64 decimal of at most 20
-    digits) is answered hold, so it stays in lockstep whatever comes."""
+def parse_line(line):
+    """One parse of a candle line: the validated dict, or None for a line the
+    replay never sends (not JSON, not an object, a price that is not a U64
+    decimal of at most 20 digits). An unparseable line is answered hold, so
+    the bot stays in lockstep whatever comes."""
     try:
         c = json.loads(line)
     except (ValueError, RecursionError):
-        return HOLD
+        return None
     if not isinstance(c, dict):
-        return HOLD
+        return None
     asset, t, open_, close = c.get("asset"), c.get("t"), c.get("open"), c.get("close")
     if not isinstance(asset, str) or type(t) is not int:
-        return HOLD
+        return None
     if not (isinstance(open_, str) and open_.isascii() and open_.isdigit()
             and isinstance(close, str) and close.isascii() and close.isdigit()):
-        return HOLD
+        return None
     # A U64 has at most 20 digits; a longer string would pass int()'s digit
     # limit only to compare nonsense.
     if len(open_) > 20 or len(close) > 20:
+        return None
+    return c
+
+
+def decide(c, step):
+    """The decision for one parsed candle line (None: hold)."""
+    if c is None:
         return HOLD
+    asset, t, open_, close = c["asset"], c["t"], c["open"], c["close"]
     view = views.setdefault(asset, {"closes": [], "held": False,
                                     "pend": None, "entry": None, "peak": None})
     # The order decided on this asset's previous line filled at this
@@ -144,8 +153,9 @@ def decide(line, step):
 def main():
     """Answer every line on stdin (split on "\n" alone; an empty one too, with
     a hold) with one decision line on stdout, flushed at once, until end of
-    input. The step index comes from the line's close time against the first
-    line's, so gaps cost nothing."""
+    input. Each line is parsed once here and the parsed candle is what
+    decide() works on. The step index comes from the line's close time
+    against the first line's, so gaps cost nothing."""
     global t0
     src = sys.stdin.buffer
     out = sys.stdout
@@ -154,16 +164,14 @@ def main():
         if not raw:
             return
         line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+        c = parse_line(line)
         step = 0
-        try:
-            t = json.loads(line).get("t") if line else None
-        except (ValueError, RecursionError):
-            t = None
+        t = c["t"] if c is not None else None
         if type(t) is int:
             if t0 is None:
                 t0 = t
             step = (t - t0) // STEP_MS
-        out.write(json.dumps(decide(line, step), separators=(",", ":")) + "\n")
+        out.write(json.dumps(decide(c, step), separators=(",", ":")) + "\n")
         out.flush()
 
 
